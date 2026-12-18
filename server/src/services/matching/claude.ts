@@ -40,8 +40,9 @@ CRITICAL RULES:
 3. A missing skill is not automatically a confirmed lack — distinguish absent resume evidence from explicit mismatch.
 4. Do not award points merely because a technology appears in a job title; require concrete project, internship, or work evidence in the resume.
 5. For internships and fresher roles, judge appropriately — don't penalize for lack of years of professional experience, but DO check stack, CS fundamentals, and project depth.
-6. If the job description is incomplete or vague, state that the assessment is provisional.
-7. Do NOT generate fake match percentages from vague keyword counts.
+6. Check degree & batch eligibility for a B.Tech CS/IT / Engineering graduate (2027 pass-out / fresher): if the JD explicitly requires a non-engineering/unrelated degree (e.g., CA, MBBS, MBA-only), an earlier graduation batch only (e.g., 2024/2025 only), or 2+ years of full-time experience, report it as a deal-breaker (ineligible, overallScore <= 30). If it accepts B.Tech/B.E. CS/IT or engineering graduates/2027 batch, note that in evidence.
+7. If the job description is incomplete or vague, state that the assessment is provisional.
+8. Do NOT generate fake match percentages from vague keyword counts.
 
 You MUST respond with valid JSON matching the schema exactly. No markdown, no code blocks, just raw JSON.`;
 
@@ -123,13 +124,13 @@ export function evaluateLocally(job: any, resume: any, rubric: any): MatchResult
     }
   }
 
-  // Detect deal-breakers (e.g. senior/staff roles or 5+ years experience)
+  // Detect deal-breakers (e.g. 2+ years experience for a 2027 B.Tech CS/IT fresher)
   const dealBreakers: string[] = [];
   const yearsMatch = jobText.match(/(\d+)\+?\s*years(?:\s+of)?\s+experience/i);
   if (yearsMatch) {
     const requiredYears = parseInt(yearsMatch[1], 10);
-    if (requiredYears >= 4) {
-      dealBreakers.push(`Job requires ${requiredYears}+ years of professional experience. As a final-year student, you are ineligible.`);
+    if (requiredYears >= 2) {
+      dealBreakers.push(`Job requires ${requiredYears}+ years of professional experience (ineligible for a 2027 B.Tech CS/IT fresher).`);
     }
   }
 
