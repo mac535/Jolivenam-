@@ -14,8 +14,8 @@ export const config = {
 
   // OpenRouter (fast screening / multi-model access)
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
-  openrouterModel: process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash',
-  openrouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku',
+  openrouterModel: process.env.OPENROUTER_MODEL || 'z-ai/glm-5.3:free',
+  openrouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL || 'google/gemma-4-31b-it:free',
 
   // CORS
   corsOrigin: process.env.CORS_ORIGIN || '',

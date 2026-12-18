@@ -12,9 +12,9 @@ services:
       - key: OPENROUTER_API_KEY
         sync: false
       - key: OPENROUTER_MODEL
-        value: google/gemini-2.5-flash
+        value: z-ai/glm-5.3:free
       - key: OPENROUTER_FALLBACK_MODEL
-        value: anthropic/claude-3.5-haiku
+        value: google/gemma-4-31b-it:free
       - key: SCAN_INTERVAL_MINUTES
         value: "60"
       - key: MAX_AI_EVALUATIONS_PER_SCAN
