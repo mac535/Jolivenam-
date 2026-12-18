@@ -144,9 +144,14 @@ export class LinkedInAdapter implements SourceAdapter {
     const locationMatch = card.match(/class="[^"]*job-search-card__location[^"]*"[^>]*>([^<]+)</);
     const location = locationMatch ? locationMatch[1].trim() : undefined;
 
-    // Extract link
-    const linkMatch = card.match(/href="(https:\/\/www\.linkedin\.com\/jobs\/view\/[^"?]+)/);
-    const jobUrl = linkMatch ? linkMatch[1] : undefined;
+    // Extract link (supports www.linkedin.com, in.linkedin.com, etc., or data-entity-urn fallback)
+    const linkMatch = card.match(/href="(https?:\/\/(?:[a-z]+\.)?linkedin\.com\/jobs\/view\/[^"?\s]+)/i);
+    const urnMatch = card.match(/data-entity-urn="urn:li:jobPosting:(\d+)"/i);
+    const jobUrl = linkMatch
+      ? linkMatch[1]
+      : urnMatch
+        ? `https://www.linkedin.com/jobs/view/${urnMatch[1]}`
+        : undefined;
 
     // Extract date
     const dateMatch = card.match(/datetime="([^"]+)"/);

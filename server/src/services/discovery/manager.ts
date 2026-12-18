@@ -326,25 +326,24 @@ class DiscoveryManager {
         }).run();
       }
 
-      // Prefer official application URL
-      if (discovered.applicationUrlType === 'official' || discovered.applicationUrlType === 'ats') {
-        const existingJob = db.select().from(jobs).where(eq(jobs.id, dedupResult.existingJobId)).get();
-        if (existingJob && existingJob.applicationUrlType !== 'official') {
-          db.update(jobs).set({
-            applicationUrl: discovered.applicationUrl,
-            applicationUrlType: discovered.applicationUrlType,
-            updatedAt: now,
-          }).where(eq(jobs.id, dedupResult.existingJobId)).run();
+      // Fill in missing applicationUrl or description if newly discovered
+      const existingJob = db.select().from(jobs).where(eq(jobs.id, dedupResult.existingJobId)).get();
+      if (existingJob) {
+        const updates: Record<string, any> = {};
+        if (discovered.applicationUrl && (!existingJob.applicationUrl || discovered.applicationUrlType === 'official' || discovered.applicationUrlType === 'ats')) {
+          if (existingJob.applicationUrlType !== 'official') {
+            updates.applicationUrl = discovered.applicationUrl;
+            updates.applicationUrlType = discovered.applicationUrlType;
+          }
         }
-      }
-
-      // Update with richer data if available
-      if (discovered.description && !db.select().from(jobs).where(eq(jobs.id, dedupResult.existingJobId)).get()?.description) {
-        db.update(jobs).set({
-          description: discovered.description,
-          descriptionHash: hashDescription(discovered.description),
-          updatedAt: now,
-        }).where(eq(jobs.id, dedupResult.existingJobId)).run();
+        if (discovered.description && !existingJob.description) {
+          updates.description = discovered.description;
+          updates.descriptionHash = hashDescription(discovered.description);
+        }
+        if (Object.keys(updates).length > 0) {
+          updates.updatedAt = now;
+          db.update(jobs).set(updates).where(eq(jobs.id, dedupResult.existingJobId)).run();
+        }
       }
 
       return { inserted: false, isDuplicate: true, jobId: dedupResult.existingJobId };
