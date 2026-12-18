@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: jolianveshikkam
+    runtime: node
+    plan: free
+    buildCommand: npm --prefix client install --include=dev && npm --prefix server install --include=dev && npm --prefix client run build && npm --prefix server run build
+    startCommand: npm --prefix server run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: deepseek/deepseek-chat
+      - key: OPENROUTER_FALLBACK_MODEL
+        value: openai/gpt-4o-mini
+      - key: SCAN_INTERVAL_MINUTES
+        value: "60"
+      - key: MAX_AI_EVALUATIONS_PER_SCAN
+        value: "50"
+      - key: DAILY_AI_EVALUATION_LIMIT
+        value: "200"
+      - key: DATABASE_PATH
+        value: ./data/jobhunter.db
+      - key: UPLOAD_DIR
+        value: ./uploads

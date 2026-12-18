@@ -253,7 +253,7 @@ router.get('/stats', asyncHandler(async (_req: Request, res: Response) => {
 
 // GET /api/jobs/:id — Get single job with full details
 router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
-  const job = db.select().from(jobs).where(eq(jobs.id, req.params.id)).get();
+  const job = db.select().from(jobs).where(eq(jobs.id, String(req.params.id))).get();
 
   if (!job) {
     res.status(404).json({ error: 'Job not found' });
@@ -288,9 +288,10 @@ router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
 
 // DELETE /api/jobs/:id — Delete a job
 router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
   // Check for existing application
   const app = db.select().from(applications)
-    .where(and(eq(applications.jobId, req.params.id), sql`${applications.status} != 'not_applied'`))
+    .where(and(eq(applications.jobId, jobId), sql`${applications.status} != 'not_applied'`))
     .get();
 
   if (app) {
@@ -298,10 +299,10 @@ router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
     return;
   }
 
-  db.delete(jobSources).where(eq(jobSources.jobId, req.params.id)).run();
-  db.delete(matchResults).where(eq(matchResults.jobId, req.params.id)).run();
-  db.delete(applications).where(eq(applications.jobId, req.params.id)).run();
-  db.delete(jobs).where(eq(jobs.id, req.params.id)).run();
+  db.delete(jobSources).where(eq(jobSources.jobId, jobId)).run();
+  db.delete(matchResults).where(eq(matchResults.jobId, jobId)).run();
+  db.delete(applications).where(eq(applications.jobId, jobId)).run();
+  db.delete(jobs).where(eq(jobs.id, jobId)).run();
 
   res.json({ success: true });
 }));

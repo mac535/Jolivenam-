@@ -200,7 +200,7 @@ export interface JobFilters {
   deadlineStatus?: 'all' | 'active_only' | 'expiring_soon';
   hasMatchScore?: boolean;
   matchStatus?: 'all' | 'matched' | 'unmatched';
-  sortBy?: 'score_desc' | 'posted_desc' | 'deadline_asc' | 'title_asc';
+  sortBy?: 'discoveredAt' | 'score_desc' | 'posted_desc' | 'deadline_asc' | 'title_asc';
   limit?: number;
   offset?: number;
 }

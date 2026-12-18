@@ -48,7 +48,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     matchStatus: 'all',
     minScore: 0,
     maxScore: 100,
-    sortBy: 'posted_desc',
+    sortBy: 'discoveredAt',
     limit: 50,
     offset: 0,
   });
@@ -97,7 +97,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       matchStatus: 'all',
       minScore: 0,
       maxScore: 100,
-      sortBy: 'posted_desc',
+      sortBy: 'discoveredAt',
       limit: 50,
       offset: 0,
     });

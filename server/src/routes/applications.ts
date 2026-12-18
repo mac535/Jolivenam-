@@ -163,7 +163,7 @@ router.post('/', asyncHandler(async (req: Request, res: Response) => {
 
 // GET /api/applications/:jobId/history — Get status history for a job's application
 router.get('/:jobId/history', asyncHandler(async (req: Request, res: Response) => {
-  const app = db.select().from(applications).where(eq(applications.jobId, req.params.jobId)).get();
+  const app = db.select().from(applications).where(eq(applications.jobId, String(req.params.jobId))).get();
 
   if (!app) {
     res.json([]);
@@ -181,7 +181,7 @@ router.get('/:jobId/history', asyncHandler(async (req: Request, res: Response) =
 
 // DELETE /api/applications/:jobId — Remove application tracking
 router.delete('/:jobId', asyncHandler(async (req: Request, res: Response) => {
-  const app = db.select().from(applications).where(eq(applications.jobId, req.params.jobId)).get();
+  const app = db.select().from(applications).where(eq(applications.jobId, String(req.params.jobId))).get();
 
   if (!app) {
     res.status(404).json({ error: 'Application not found' });

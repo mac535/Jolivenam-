@@ -158,7 +158,7 @@ export class JobdexoAdapter implements SourceAdapter {
       applicationUrlType: 'third_party',
       postedDate: data.datePosted,
       applicationDeadline: data.validThrough,
-      salaryMin, salaryMax, salaryCurrency, salaryPeriod,
+      salaryMin, salaryMax, salaryCurrency, salaryPeriod: salaryPeriod as 'hourly' | 'monthly' | 'yearly' | undefined,
       compensationDisclosed: !!(salaryMin || salaryMax),
       fresherEligible: this.checkFresherEligibility(data),
       sourceType: 'jobdexo',

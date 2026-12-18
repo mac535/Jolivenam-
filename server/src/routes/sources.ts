@@ -19,7 +19,8 @@ router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
   const { enabled, config: sourceConfig, name } = req.body;
   const now = new Date().toISOString();
 
-  const source = db.select().from(sources).where(eq(sources.id, req.params.id)).get();
+  const sourceId = String(req.params.id);
+  const source = db.select().from(sources).where(eq(sources.id, sourceId)).get();
   if (!source) {
     res.status(404).json({ error: 'Source not found' });
     return;
@@ -30,7 +31,7 @@ router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
   if (sourceConfig !== undefined) updates.config = typeof sourceConfig === 'string' ? sourceConfig : JSON.stringify(sourceConfig);
   if (name !== undefined) updates.name = name;
 
-  db.update(sources).set(updates).where(eq(sources.id, req.params.id)).run();
+  db.update(sources).set(updates).where(eq(sources.id, sourceId)).run();
 
   res.json({ success: true });
 }));

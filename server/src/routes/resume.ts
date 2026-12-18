@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db/index.js';
-import { resumes, candidateProfiles } from '../db/schema.js';
+import { resumes, candidateProfiles, matchResults } from '../db/schema.js';
 import { eq, desc } from 'drizzle-orm';
 import { asyncHandler } from '../middleware/error.js';
 import { config } from '../utils/config.js';
@@ -219,9 +219,10 @@ router.get('/profile', asyncHandler(async (_req: Request, res: Response) => {
 
 // POST /api/resume/:id/activate — Activate a specific resume version
 router.post('/:id/activate', asyncHandler(async (req: Request, res: Response) => {
+  const id = String(req.params.id);
   db.update(resumes).set({ isActive: false }).run();
-  db.update(resumes).set({ isActive: true }).where(eq(resumes.id, req.params.id)).run();
-  const activated = db.select().from(resumes).where(eq(resumes.id, req.params.id)).get();
+  db.update(resumes).set({ isActive: true }).where(eq(resumes.id, id)).run();
+  const activated = db.select().from(resumes).where(eq(resumes.id, id)).get();
   res.json({ message: 'Resume activated', resume: activated });
 }));
 
@@ -287,7 +288,7 @@ router.put('/profile', asyncHandler(async (req: Request, res: Response) => {
 
 // GET /api/resume/download/:id — Download a resume file
 router.get('/download/:id', asyncHandler(async (req: Request, res: Response) => {
-  const resume = db.select().from(resumes).where(eq(resumes.id, req.params.id)).get();
+  const resume = db.select().from(resumes).where(eq(resumes.id, String(req.params.id))).get();
 
   if (!resume) {
     res.status(404).json({ error: 'Resume not found' });
@@ -360,13 +361,18 @@ router.post('/text', asyncHandler(async (req: Request, res: Response) => {
 
 // DELETE /api/resume/:id — Delete a resume version
 router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
-  const target = db.select().from(resumes).where(eq(resumes.id, req.params.id)).get();
+  const resumeId = String(req.params.id);
+  const target = db.select().from(resumes).where(eq(resumes.id, resumeId)).get();
   if (!target) {
     res.status(404).json({ error: 'Resume not found' });
     return;
   }
 
-  db.delete(resumes).where(eq(resumes.id, req.params.id)).run();
+  // Remove dependent match results and detach candidate profile references before deleting
+  db.delete(matchResults).where(eq(matchResults.resumeId, resumeId)).run();
+  db.update(candidateProfiles).set({ resumeId: null }).where(eq(candidateProfiles.resumeId, resumeId)).run();
+
+  db.delete(resumes).where(eq(resumes.id, resumeId)).run();
 
   // If active was deleted, make the latest remaining resume active
   if (target.isActive) {

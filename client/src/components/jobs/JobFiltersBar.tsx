@@ -56,10 +56,11 @@ export const JobFiltersBar: React.FC<JobFiltersBarProps> = ({
           <select
             id="filter-sort-select"
             className="select"
-            value={filters.sortBy || 'posted_desc'}
+            value={filters.sortBy || 'discoveredAt'}
             onChange={(e) => onFilterChange({ sortBy: e.target.value as any })}
           >
-            <option value="posted_desc">Latest Discovered</option>
+            <option value="discoveredAt">Latest Discovered</option>
+            <option value="posted_desc">Latest Posted</option>
             <option value="score_desc">Highest AI Match</option>
             <option value="deadline_asc">Upcoming Deadline</option>
             <option value="title_asc">Title A-Z</option>

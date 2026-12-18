@@ -3,15 +3,65 @@ import { db } from '../db/index.js';
 import { matchResults, resumes, jobs, apiUsage, settings } from '../db/schema.js';
 import { eq, desc, sql, gte } from 'drizzle-orm';
 import { asyncHandler } from '../middleware/error.js';
-import { evaluateJobMatch } from '../services/matching/claude.js';
+import { evaluateJobMatch, evaluateLocally, type MatchResult } from '../services/matching/claude.js';
 import { v4 as uuidv4 } from 'uuid';
 import { logger } from '../utils/logger.js';
 
 const router = Router();
 
+function saveMatchResult(job: any, resume: any, result: MatchResult): string {
+  const matchId = uuidv4();
+  const now = new Date().toISOString();
+
+  db.delete(matchResults)
+    .where(sql`${matchResults.jobId} = ${job.id} AND ${matchResults.resumeVersion} = ${resume.version}`)
+    .run();
+
+  db.insert(matchResults).values({
+    id: matchId,
+    jobId: job.id,
+    resumeId: resume.id,
+    resumeVersion: resume.version,
+    descriptionHash: job.descriptionHash || '',
+    overallScore: result.overallScore,
+    requiredSkillScore: result.requiredSkillScore,
+    preferredSkillScore: result.preferredSkillScore,
+    experienceScore: result.experienceScore,
+    educationScore: result.educationScore,
+    projectRelevanceScore: result.projectRelevanceScore,
+    missingMandatory: JSON.stringify(result.missingMandatory),
+    niceToHaveGaps: JSON.stringify(result.niceToHaveGaps),
+    dealBreakers: JSON.stringify(result.dealBreakers),
+    evidence: JSON.stringify(result.evidence),
+    verdict: result.verdict,
+    explanation: result.explanation,
+    suggestedPrep: JSON.stringify(result.suggestedPrep),
+    fullAnalysis: JSON.stringify(result),
+    modelUsed: result.modelUsed,
+    tokensUsed: result.tokensUsed,
+    evaluatedAt: now,
+  }).run();
+
+  if (!result.modelUsed.startsWith('heuristic-local')) {
+    const provider = result.modelUsed.startsWith('openrouter:') ? 'openrouter' : 'anthropic';
+    db.insert(apiUsage).values({
+      id: uuidv4(),
+      provider,
+      model: result.modelUsed,
+      tokensIn: result.tokensIn || 0,
+      tokensOut: result.tokensOut || 0,
+      estimatedCost: result.estimatedCost || 0,
+      operation: 'match',
+      createdAt: now,
+    }).run();
+  }
+
+  return matchId;
+}
+
 // POST /api/matching/evaluate/:jobId — Evaluate a single job
 router.post('/evaluate/:jobId', asyncHandler(async (req: Request, res: Response) => {
-  const job = db.select().from(jobs).where(eq(jobs.id, req.params.jobId)).get();
+  const job = db.select().from(jobs).where(eq(jobs.id, String(req.params.jobId))).get();
   if (!job) {
     res.status(404).json({ error: 'Job not found' });
     return;
@@ -40,11 +90,11 @@ router.post('/evaluate/:jobId', asyncHandler(async (req: Request, res: Response)
     return;
   }
 
-  // Check daily limit
+  // Check daily limit across AI providers
   const today = new Date().toISOString().split('T')[0];
   const dailyCount = db.select({ count: sql<number>`COUNT(*)` })
     .from(apiUsage)
-    .where(sql`${apiUsage.provider} = 'anthropic' AND ${apiUsage.createdAt} >= ${today}`)
+    .where(sql`${apiUsage.provider} IN ('openrouter', 'anthropic') AND ${apiUsage.createdAt} >= ${today}`)
     .get()?.count ?? 0;
 
   const dailyLimit = db.select().from(settings).where(eq(settings.key, 'daily_ai_evaluation_limit')).get();
@@ -72,55 +122,15 @@ router.post('/evaluate/:jobId', asyncHandler(async (req: Request, res: Response)
 
   try {
     const result = await evaluateJobMatch(job, resume, rubric);
-
-    // Store result
-    const matchId = uuidv4();
-    const now = new Date().toISOString();
-
-    db.insert(matchResults).values({
-      id: matchId,
-      jobId: job.id,
-      resumeId: resume.id,
-      resumeVersion: resume.version,
-      descriptionHash: job.descriptionHash || '',
-      overallScore: result.overallScore,
-      requiredSkillScore: result.requiredSkillScore,
-      preferredSkillScore: result.preferredSkillScore,
-      experienceScore: result.experienceScore,
-      educationScore: result.educationScore,
-      projectRelevanceScore: result.projectRelevanceScore,
-      missingMandatory: JSON.stringify(result.missingMandatory),
-      niceToHaveGaps: JSON.stringify(result.niceToHaveGaps),
-      dealBreakers: JSON.stringify(result.dealBreakers),
-      evidence: JSON.stringify(result.evidence),
-      verdict: result.verdict,
-      explanation: result.explanation,
-      suggestedPrep: JSON.stringify(result.suggestedPrep),
-      fullAnalysis: JSON.stringify(result),
-      modelUsed: result.modelUsed,
-      tokensUsed: result.tokensUsed,
-      evaluatedAt: now,
-    }).run();
-
-    // Record API usage
-    db.insert(apiUsage).values({
-      id: uuidv4(),
-      provider: 'anthropic',
-      model: result.modelUsed,
-      tokensIn: result.tokensIn || 0,
-      tokensOut: result.tokensOut || 0,
-      estimatedCost: result.estimatedCost || 0,
-      operation: 'match',
-      createdAt: now,
-    }).run();
+    const matchId = saveMatchResult(job, resume, result);
 
     res.json({ matchResult: { id: matchId, ...result }, cached: false });
   } catch (err: any) {
-    logger.error('Claude evaluation failed', err);
+    logger.error('AI evaluation failed', err);
     res.status(500).json({
       error: 'AI evaluation failed',
       message: err.message,
-      suggestion: 'Check your ANTHROPIC_API_KEY in the .env file.',
+      suggestion: 'Check your OPENROUTER_API_KEY or ANTHROPIC_API_KEY in the .env file.',
     });
   }
 }));
@@ -136,27 +146,6 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
     return;
   }
 
-  if (!jobIds || !Array.isArray(jobIds) || jobIds.length === 0) {
-    const unscored = db.select({ id: jobs.id })
-      .from(jobs)
-      .where(sql`NOT EXISTS (SELECT 1 FROM match_results WHERE match_results.job_id = ${jobs.id} AND match_results.resume_version = ${resume.version}) AND ${jobs.description} IS NOT NULL`)
-      .limit(max)
-      .all();
-    jobIds = unscored.map(j => j.id);
-  }
-
-  const toEvaluate = jobIds.slice(0, max);
-  if (toEvaluate.length === 0) {
-    res.json({
-      message: 'All available jobs are already matched against your active resume!',
-      evaluated: 0,
-      skipped: 0,
-      failed: 0,
-      results: [],
-    });
-    return;
-  }
-
   const rubricSetting = db.select().from(settings).where(eq(settings.key, 'scoring_rubric')).get();
   const rubric = rubricSetting ? JSON.parse(rubricSetting.value) : {
     required_technical_skills: 30,
@@ -166,13 +155,56 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
     preferred_skills: 10,
   };
 
+  const autoSelect = !jobIds || !Array.isArray(jobIds) || jobIds.length === 0;
+  let candidateJobs: any[] = [];
+  let preFiltered = 0;
+
+  if (autoSelect) {
+    const unscoredJobs = db.select()
+      .from(jobs)
+      .where(sql`NOT EXISTS (SELECT 1 FROM match_results WHERE match_results.job_id = ${jobs.id} AND match_results.resume_version = ${resume.version}) AND ${jobs.description} IS NOT NULL`)
+      .orderBy(desc(jobs.discoveredAt))
+      .limit(Math.max(max * 4, 100))
+      .all();
+
+    const promising: Array<{ job: any; localScore: number }> = [];
+    for (const job of unscoredJobs) {
+      const local = evaluateLocally(job, resume, rubric);
+      if (local.dealBreakers.length > 0 || local.overallScore < 35) {
+        saveMatchResult(job, resume, local);
+        preFiltered++;
+      } else {
+        promising.push({ job, localScore: local.overallScore });
+      }
+    }
+
+    promising.sort((a, b) => b.localScore - a.localScore);
+    candidateJobs = promising.slice(0, max).map(p => p.job);
+  } else {
+    for (const id of jobIds.slice(0, max)) {
+      const job = db.select().from(jobs).where(eq(jobs.id, id)).get();
+      if (job) candidateJobs.push(job);
+    }
+  }
+
+  if (candidateJobs.length === 0 && preFiltered === 0) {
+    res.json({
+      message: 'All available jobs are already matched against your active resume!',
+      evaluated: 0,
+      preFiltered: 0,
+      skipped: 0,
+      failed: 0,
+      results: [],
+    });
+    return;
+  }
+
   const results: any[] = [];
   let evaluated = 0;
   let skipped = 0;
   let failed = 0;
 
-  for (const jobId of toEvaluate) {
-    const job = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+  for (const job of candidateJobs) {
     if (!job || !job.description) {
       skipped++;
       continue;
@@ -180,47 +212,19 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
 
     try {
       const match = await evaluateJobMatch(job, resume, rubric);
-      const matchId = uuidv4();
-      const now = new Date().toISOString();
-
-      db.delete(matchResults).where(sql`${matchResults.jobId} = ${jobId} AND ${matchResults.resumeVersion} = ${resume.version}`).run();
-
-      db.insert(matchResults).values({
-        id: matchId,
-        jobId,
-        resumeId: resume.id,
-        resumeVersion: resume.version,
-        descriptionHash: job.descriptionHash || '',
-        overallScore: match.overallScore,
-        requiredSkillScore: match.requiredSkillScore,
-        preferredSkillScore: match.preferredSkillScore,
-        experienceScore: match.experienceScore,
-        educationScore: match.educationScore,
-        projectRelevanceScore: match.projectRelevanceScore,
-        missingMandatory: JSON.stringify(match.missingMandatory),
-        niceToHaveGaps: JSON.stringify(match.niceToHaveGaps),
-        dealBreakers: JSON.stringify(match.dealBreakers),
-        evidence: JSON.stringify(match.evidence),
-        verdict: match.verdict,
-        explanation: match.explanation,
-        suggestedPrep: JSON.stringify(match.suggestedPrep),
-        fullAnalysis: JSON.stringify(match),
-        modelUsed: match.modelUsed,
-        tokensUsed: match.tokensUsed,
-        evaluatedAt: now,
-      }).run();
-
+      saveMatchResult(job, resume, match);
       evaluated++;
-      results.push({ jobId, overallScore: match.overallScore, verdict: match.verdict });
+      results.push({ jobId: job.id, overallScore: match.overallScore, verdict: match.verdict });
     } catch (err) {
-      logger.error(`Batch match failed for job ${jobId}`, err);
+      logger.error(`Batch match failed for job ${job.id}`, err);
       failed++;
     }
   }
 
   res.json({
-    message: `Evaluated ${evaluated} jobs against active resume.`,
+    message: `Evaluated ${evaluated} promising jobs with AI (${preFiltered} obvious mismatches pre-filtered locally).`,
     evaluated,
+    preFiltered,
     skipped,
     failed,
     results,
@@ -230,7 +234,7 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
 // GET /api/matching/:jobId — Get match result for a job
 router.get('/:jobId', asyncHandler(async (req: Request, res: Response) => {
   const match = db.select().from(matchResults)
-    .where(eq(matchResults.jobId, req.params.jobId))
+    .where(eq(matchResults.jobId, String(req.params.jobId)))
     .orderBy(desc(matchResults.evaluatedAt))
     .limit(1)
     .get();

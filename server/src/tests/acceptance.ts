@@ -224,7 +224,7 @@ async function runTests() {
     const posted = new Date(job.posted_date);
     const deadline = new Date(job.application_deadline);
     assert(
-      job.posted_date && job.application_deadline && deadline.getTime() > posted.getTime(),
+      Boolean(job.posted_date && job.application_deadline && deadline.getTime() > posted.getTime()),
       12,
       'Posting dates and application deadlines are distinguished correctly',
       `Posted: ${job.posted_date.split('T')[0]}, Deadline: ${job.application_deadline.split('T')[0]}`

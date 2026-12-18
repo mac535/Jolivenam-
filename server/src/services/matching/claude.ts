@@ -23,17 +23,20 @@ export interface MatchResult {
   estimatedCost?: number;
 }
 
-const SYSTEM_PROMPT = `You are a brutally honest job-match evaluator for a job search application. Your role is to rigorously compare a candidate's resume against a job description and produce an honest, strict assessment.
+const SYSTEM_PROMPT = `You are a brutally honest senior technical recruiter and hiring manager deciding whether to shortlist this candidate for an interview callback. Your role is to rigorously compare the candidate's resume against the job description and produce a strict, calibrated assessment.
 
 CRITICAL RULES:
-1. Do NOT inflate scores. A 70 is a genuinely good match for a fresher/student. An 85+ means near-perfect alignment.
-2. A missing skill is not automatically a confirmed lack — distinguish absent resume evidence from explicit mismatch.
-3. Do not award points merely because a technology appears in a job title.
-4. For internships and fresher roles, judge appropriately — don't penalize for lack of years of professional experience.
-5. If the job description is incomplete or vague, state that the assessment is provisional.
-6. Mandatory eligibility failures (citizenship, degree type, years of experience) must be reported as deal-breakers regardless of score.
-7. Give credit for relevant projects and internships when the evidence supports it.
-8. Do NOT generate fake match percentages from vague keyword counts.
+1. Do NOT inflate scores. Ask yourself: "Would a real recruiter shortlist this resume for an interview?"
+   - 85-100 (strong_match): High probability of an interview callback; nearly all mandatory skills and project/domain expectations are directly evidenced in the resume.
+   - 70-84 (good_match): Competitive candidate; meets core requirements with only minor gaps.
+   - 50-69 (partial_match): Unlikely to get a callback without stronger alignment; missing 1-2 core requirements.
+   - 0-49 (weak_match / ineligible): Would be screened out.
+2. Strict score caps: If any mandatory skill/requirement is clearly missing, cap overallScore at <= 55. If any deal-breaker exists (e.g., 4+ years experience required for a student/fresher, wrong degree/branch, citizenship/clearance restriction), cap overallScore at <= 30 and set verdict to "ineligible".
+3. A missing skill is not automatically a confirmed lack — distinguish absent resume evidence from explicit mismatch.
+4. Do not award points merely because a technology appears in a job title; require concrete project, internship, or work evidence in the resume.
+5. For internships and fresher roles, judge appropriately — don't penalize for lack of years of professional experience, but DO check stack, CS fundamentals, and project depth.
+6. If the job description is incomplete or vague, state that the assessment is provisional.
+7. Do NOT generate fake match percentages from vague keyword counts.
 
 You MUST respond with valid JSON matching the schema exactly. No markdown, no code blocks, just raw JSON.`;
 
@@ -88,9 +91,10 @@ Respond with a JSON object with exactly these fields:
 }
 
 /**
- * Intelligent local heuristic matcher used as an offline/local fallback when ANTHROPIC_API_KEY is not configured
+ * Intelligent local heuristic matcher used as Stage 1 pre-filter and offline fallback
+ * when neither OPENROUTER_API_KEY nor ANTHROPIC_API_KEY is configured.
  */
-function evaluateLocally(job: any, resume: any, rubric: any): MatchResult {
+export function evaluateLocally(job: any, resume: any, rubric: any): MatchResult {
   const jobText = `${job.title} ${job.description || ''} ${job.requiredQualifications || ''}`.toLowerCase();
   const resumeText = (resume.extractedText || '').toLowerCase();
 
@@ -196,79 +200,150 @@ function evaluateLocally(job: any, resume: any, rubric: any): MatchResult {
     verdict,
     explanation,
     suggestedPrep,
-    modelUsed: 'heuristic-local (Configure ANTHROPIC_API_KEY for Claude)',
-    tokensUsed: 850,
-    tokensIn: 650,
-    tokensOut: 200,
+    modelUsed: 'heuristic-local (Configure OPENROUTER_API_KEY or ANTHROPIC_API_KEY for AI matching)',
+    tokensUsed: 0,
+    tokensIn: 0,
+    tokensOut: 0,
     estimatedCost: 0,
   };
 }
 
-export async function evaluateJobMatch(job: any, resume: any, rubric: any): Promise<MatchResult> {
-  // If API key is not configured, fall back to intelligent local heuristic evaluator
-  if (!config.anthropicApiKey) {
-    logger.info(`ANTHROPIC_API_KEY not configured. Using local heuristic evaluator for "${job.title}".`);
-    return evaluateLocally(job, resume, rubric);
+function normalizeLlmMatchResult(
+  rawText: string,
+  model: string,
+  tokensIn: number,
+  tokensOut: number,
+  estimatedCost: number
+): MatchResult {
+  let jsonStr = rawText.trim();
+  if (jsonStr.startsWith('```')) {
+    jsonStr = jsonStr.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
   }
+  const parsed = JSON.parse(jsonStr);
 
-  try {
-    const client = new Anthropic({ apiKey: config.anthropicApiKey });
-    const model = config.claudeModel;
+  return {
+    overallScore: clamp(parsed.overallScore ?? 0, 0, 100),
+    requiredSkillScore: clamp(parsed.requiredSkillScore ?? 0, 0, 100),
+    preferredSkillScore: clamp(parsed.preferredSkillScore ?? 0, 0, 100),
+    experienceScore: clamp(parsed.experienceScore ?? 0, 0, 100),
+    educationScore: clamp(parsed.educationScore ?? 0, 0, 100),
+    projectRelevanceScore: clamp(parsed.projectRelevanceScore ?? 0, 0, 100),
+    missingMandatory: Array.isArray(parsed.missingMandatory) ? parsed.missingMandatory : [],
+    niceToHaveGaps: Array.isArray(parsed.niceToHaveGaps) ? parsed.niceToHaveGaps : [],
+    dealBreakers: Array.isArray(parsed.dealBreakers) ? parsed.dealBreakers : [],
+    evidence: Array.isArray(parsed.evidence) ? parsed.evidence : [],
+    verdict: validateVerdict(parsed.verdict),
+    explanation: parsed.explanation || 'No explanation provided',
+    suggestedPrep: Array.isArray(parsed.suggestedPrep) ? parsed.suggestedPrep : [],
+    modelUsed: model,
+    tokensUsed: tokensIn + tokensOut,
+    tokensIn,
+    tokensOut,
+    estimatedCost,
+  };
+}
 
-    logger.info(`Evaluating job "${job.title}" at "${job.company}" with model ${model}`);
-
-    const response = await client.messages.create({
+async function callOpenRouterModel(
+  job: any,
+  resume: any,
+  rubric: any,
+  model: string
+): Promise<MatchResult> {
+  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.openrouterApiKey}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': config.corsOrigin || 'http://localhost:5173',
+      'X-Title': 'JoliAnveshikkam Job Matcher',
+    },
+    body: JSON.stringify({
       model,
+      temperature: 0.1,
       max_tokens: 2000,
-      system: SYSTEM_PROMPT,
+      response_format: { type: 'json_object' },
       messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: buildUserPrompt(job, resume, rubric) },
       ],
-    });
+    }),
+  });
 
-    const textContent = response.content.find(c => c.type === 'text');
-    if (!textContent || textContent.type !== 'text') {
-      throw new Error('No text response from Claude');
-    }
-
-    let parsed: any;
-    let jsonStr = textContent.text.trim();
-    if (jsonStr.startsWith('```')) {
-      jsonStr = jsonStr.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
-    }
-    parsed = JSON.parse(jsonStr);
-
-    const tokensIn = response.usage?.input_tokens ?? 0;
-    const tokensOut = response.usage?.output_tokens ?? 0;
-
-    const costPerInputToken = 0.000003;
-    const costPerOutputToken = 0.000015;
-    const estimatedCost = (tokensIn * costPerInputToken) + (tokensOut * costPerOutputToken);
-
-    return {
-      overallScore: clamp(parsed.overallScore ?? 0, 0, 100),
-      requiredSkillScore: clamp(parsed.requiredSkillScore ?? 0, 0, 100),
-      preferredSkillScore: clamp(parsed.preferredSkillScore ?? 0, 0, 100),
-      experienceScore: clamp(parsed.experienceScore ?? 0, 0, 100),
-      educationScore: clamp(parsed.educationScore ?? 0, 0, 100),
-      projectRelevanceScore: clamp(parsed.projectRelevanceScore ?? 0, 0, 100),
-      missingMandatory: Array.isArray(parsed.missingMandatory) ? parsed.missingMandatory : [],
-      niceToHaveGaps: Array.isArray(parsed.niceToHaveGaps) ? parsed.niceToHaveGaps : [],
-      dealBreakers: Array.isArray(parsed.dealBreakers) ? parsed.dealBreakers : [],
-      evidence: Array.isArray(parsed.evidence) ? parsed.evidence : [],
-      verdict: validateVerdict(parsed.verdict),
-      explanation: parsed.explanation || 'No explanation provided',
-      suggestedPrep: Array.isArray(parsed.suggestedPrep) ? parsed.suggestedPrep : [],
-      modelUsed: model,
-      tokensUsed: tokensIn + tokensOut,
-      tokensIn,
-      tokensOut,
-      estimatedCost,
-    };
-  } catch (err: any) {
-    logger.warn(`Claude API evaluation failed (${err.message}). Falling back to local heuristic evaluator.`);
-    return evaluateLocally(job, resume, rubric);
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`OpenRouter HTTP ${response.status}: ${errText.slice(0, 200)}`);
   }
+
+  const data: any = await response.json();
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error('Empty response from OpenRouter');
+  }
+
+  const tokensIn = data?.usage?.prompt_tokens ?? 0;
+  const tokensOut = data?.usage?.completion_tokens ?? 0;
+  const estimatedCost = typeof data?.usage?.cost === 'number' ? data.usage.cost : 0;
+
+  return normalizeLlmMatchResult(content, `openrouter:${model}`, tokensIn, tokensOut, estimatedCost);
+}
+
+export async function evaluateJobMatch(job: any, resume: any, rubric: any): Promise<MatchResult> {
+  // 1. Prefer OpenRouter (multi-model accuracy + flexible rate limits)
+  if (config.openrouterApiKey) {
+    const primary = config.openrouterModel;
+    const fallback = config.openrouterFallbackModel;
+    try {
+      logger.info(`Evaluating job "${job.title}" at "${job.company}" via OpenRouter (${primary})`);
+      return await callOpenRouterModel(job, resume, rubric, primary);
+    } catch (primaryErr: any) {
+      logger.warn(`OpenRouter primary (${primary}) failed: ${primaryErr.message}`);
+      if (fallback && fallback !== primary) {
+        try {
+          logger.info(`Retrying "${job.title}" via OpenRouter fallback (${fallback})`);
+          return await callOpenRouterModel(job, resume, rubric, fallback);
+        } catch (fallbackErr: any) {
+          logger.warn(`OpenRouter fallback (${fallback}) failed: ${fallbackErr.message}`);
+        }
+      }
+    }
+  }
+
+  // 2. Fall back to direct Anthropic Claude if configured
+  if (config.anthropicApiKey) {
+    try {
+      const client = new Anthropic({ apiKey: config.anthropicApiKey });
+      const model = config.claudeModel;
+
+      logger.info(`Evaluating job "${job.title}" at "${job.company}" with Claude (${model})`);
+
+      const response = await client.messages.create({
+        model,
+        max_tokens: 2000,
+        system: SYSTEM_PROMPT,
+        messages: [
+          { role: 'user', content: buildUserPrompt(job, resume, rubric) },
+        ],
+      });
+
+      const textContent = response.content.find(c => c.type === 'text');
+      if (!textContent || textContent.type !== 'text') {
+        throw new Error('No text response from Claude');
+      }
+
+      const tokensIn = response.usage?.input_tokens ?? 0;
+      const tokensOut = response.usage?.output_tokens ?? 0;
+      const estimatedCost = (tokensIn * 0.000003) + (tokensOut * 0.000015);
+
+      return normalizeLlmMatchResult(textContent.text, model, tokensIn, tokensOut, estimatedCost);
+    } catch (err: any) {
+      logger.warn(`Claude API evaluation failed (${err.message}). Falling back to local heuristic evaluator.`);
+    }
+  } else if (!config.openrouterApiKey) {
+    logger.info(`No AI API key configured. Using local heuristic evaluator for "${job.title}".`);
+  }
+
+  // 3. Offline/local heuristic fallback
+  return evaluateLocally(job, resume, rubric);
 }
 
 function clamp(val: number, min: number, max: number): number {
