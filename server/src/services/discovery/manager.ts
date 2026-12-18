@@ -9,6 +9,7 @@ import { GoogleSearchAdapter } from './google-search.js';
 import { JobdexoAdapter } from './jobdexo.js';
 import { LinkedInAdapter } from './linkedin.js';
 import { GovernmentJobsAdapter } from './government.js';
+import { CompanyCareerAdapter } from './company-career.js';
 import { checkDuplicate, normalizeCompanyName, hashDescription } from '../dedup/deduplicator.js';
 import { evaluateJobMatch, evaluateLocally, getActiveRubric, saveMatchResult } from '../matching/claude.js';
 
@@ -26,6 +27,7 @@ class DiscoveryManager {
     this.registerAdapter(new JobdexoAdapter());
     this.registerAdapter(new LinkedInAdapter());
     this.registerAdapter(new GovernmentJobsAdapter());
+    this.registerAdapter(new CompanyCareerAdapter());
   }
 
   registerAdapter(adapter: SourceAdapter) {

@@ -66,6 +66,10 @@ export class JobdexoAdapter implements SourceAdapter {
             errors.push('Jobdexo: Rate limited. Will retry later.');
             break;
           }
+          if (response.status === 404) {
+            logger.info('Jobdexo search endpoint returned 404; falling back to Remotive public software feed.');
+            break;
+          }
           errors.push(`Jobdexo: HTTP ${response.status} for query "${query}"`);
           continue;
         }
@@ -78,6 +82,43 @@ export class JobdexoAdapter implements SourceAdapter {
         await new Promise(resolve => setTimeout(resolve, 2000));
       } catch (err: any) {
         errors.push(`Jobdexo error: ${err.message}`);
+      }
+    }
+
+    if (jobs.length === 0) {
+      try {
+        const remotiveRes = await fetch('https://remotive.com/api/remote-jobs?category=software-dev&limit=20');
+        if (remotiveRes.ok) {
+          const data: any = await remotiveRes.json();
+          const list = Array.isArray(data?.jobs) ? data.jobs : [];
+          for (const item of list) {
+            const title = String(item.title || '').trim();
+            if (!title) continue;
+            const rawDesc = String(item.description || '')
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 8000);
+            jobs.push({
+              title,
+              company: String(item.company_name || 'Remote Company').trim(),
+              location: String(item.candidate_required_location || 'Remote').trim(),
+              workArrangement: 'remote',
+              employmentType: String(item.job_type || '').toLowerCase().includes('intern') ? 'internship' : 'fulltime',
+              isInternship: String(item.job_type || '').toLowerCase().includes('intern'),
+              description: rawDesc || `${title} at ${item.company_name}`,
+              applicationUrl: item.url,
+              applicationUrlType: 'third_party',
+              postedDate: item.publication_date ? String(item.publication_date).slice(0, 10) : undefined,
+              fresherEligible: /intern|fresher|junior|entry|graduate|associate/i.test(`${title} ${rawDesc}`),
+              sourceType: 'jobdexo',
+              sourceUrl: item.url,
+              sourceName: 'Remotive Tech Feed',
+            });
+          }
+        }
+      } catch (err: any) {
+        errors.push(`Tech feed fallback error: ${err.message}`);
       }
     }
 

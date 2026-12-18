@@ -43,7 +43,7 @@ export class LinkedInAdapter implements SourceAdapter {
     const jobs: DiscoveredJob[] = [];
     const errors: string[] = [];
     const queries = searchConfig?.queries || this.searchQueries;
-    const maxQueries = searchConfig?.maxQueries || 6;
+    const maxQueries = searchConfig?.maxQueries || 3;
 
     for (let i = 0; i < Math.min(queries.length, maxQueries); i++) {
       try {
@@ -81,24 +81,30 @@ export class LinkedInAdapter implements SourceAdapter {
         const html = await response.text();
         const parsed = this.parseJobCards(html);
 
-        // Fetch full descriptions for newly found cards (up to 12 per query to avoid rate limits)
-        for (let j = 0; j < Math.min(parsed.length, 12); j++) {
+        // Fetch full descriptions for up to 5 newly found cards per query to avoid LinkedIn 429 on shared IPs
+        let stopDescFetch = false;
+        for (let j = 0; j < parsed.length; j++) {
           const item = parsed[j];
           if (item.applicationUrl && !item.description) {
-            const desc = await fetchLinkedInJobDescription(item.applicationUrl);
-            if (desc) {
-              item.description = desc;
-            } else {
+            if (!stopDescFetch && j < 5) {
+              const desc = await fetchLinkedInJobDescription(item.applicationUrl);
+              if (desc === '__RATE_LIMITED__') {
+                stopDescFetch = true;
+              } else if (desc) {
+                item.description = desc;
+              }
+              await new Promise(resolve => setTimeout(resolve, 850));
+            }
+            if (!item.description) {
               item.description = `${item.title} at ${item.company}${item.location ? ` (${item.location})` : ''}.`;
             }
-            await new Promise(resolve => setTimeout(resolve, 350));
           }
         }
 
         jobs.push(...parsed);
 
         // Respect rate limits with longer delay
-        await new Promise(resolve => setTimeout(resolve, 2000));
+        await new Promise(resolve => setTimeout(resolve, 2500));
       } catch (err: any) {
         errors.push(`LinkedIn error: ${err.message}`);
       }
@@ -201,6 +207,7 @@ export async function fetchLinkedInJobDescription(jobUrl: string): Promise<strin
         Accept: 'text/html',
       },
     });
+    if (res.status === 429) return '__RATE_LIMITED__';
     if (!res.ok) return undefined;
     const html = await res.text();
     const descMatch = html.match(/class="[^"]*show-more-less-html__markup[^"]*"[^>]*>([\s\S]*?)<\/div>/i)

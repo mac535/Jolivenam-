@@ -107,7 +107,7 @@ export async function scrapeJobsFromUrl(rawUrl: string): Promise<DiscoveredJob[]
   // Special handling for LinkedIn job view URLs
   if (parsedUrl.hostname.includes('linkedin.com') && cleanUrl.includes('/jobs/view/')) {
     const desc = await fetchLinkedInJobDescription(cleanUrl);
-    if (desc) {
+    if (desc && desc !== '__RATE_LIMITED__') {
       const slug = parsedUrl.pathname.split('/jobs/view/')[1]?.split('/')[0] || 'LinkedIn Job';
       const cleanTitle = slug.replace(/-\d+$/, '').replace(/-/g, ' ').trim();
       return [{
