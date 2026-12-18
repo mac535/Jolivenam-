@@ -86,14 +86,22 @@ export class JobdexoAdapter implements SourceAdapter {
     }
 
     if (jobs.length === 0) {
-      try {
-        const remotiveRes = await fetch('https://remotive.com/api/remote-jobs?category=software-dev&limit=20');
-        if (remotiveRes.ok) {
+      const feedUrls = [
+        'https://remotive.com/api/remote-jobs?category=qa&limit=15',
+        'https://remotive.com/api/remote-jobs?category=software-dev&limit=20',
+        'https://remotive.com/api/remote-jobs?category=project-management&limit=15',
+      ];
+      const allowedRoleRegex = /\b(qa|quality|test|sdet|automation|project coordinator|program coordinator|scrum|agile|product|developer|engineer|software|frontend|backend|full[\s-]?stack|devops|analyst|it|tech)\b/i;
+
+      for (const feedUrl of feedUrls) {
+        try {
+          const remotiveRes = await fetch(feedUrl);
+          if (!remotiveRes.ok) continue;
           const data: any = await remotiveRes.json();
           const list = Array.isArray(data?.jobs) ? data.jobs : [];
           for (const item of list) {
             const title = String(item.title || '').trim();
-            if (!title) continue;
+            if (!title || !allowedRoleRegex.test(title)) continue;
             const rawDesc = String(item.description || '')
               .replace(/<[^>]+>/g, ' ')
               .replace(/\s+/g, ' ')
@@ -113,12 +121,12 @@ export class JobdexoAdapter implements SourceAdapter {
               fresherEligible: /intern|fresher|junior|entry|graduate|associate/i.test(`${title} ${rawDesc}`),
               sourceType: 'jobdexo',
               sourceUrl: item.url,
-              sourceName: 'Remotive Tech Feed',
+              sourceName: 'Remotive Tech/QA Feed',
             });
           }
+        } catch (err: any) {
+          errors.push(`Tech feed fallback error: ${err.message}`);
         }
-      } catch (err: any) {
-        errors.push(`Tech feed fallback error: ${err.message}`);
       }
     }
 

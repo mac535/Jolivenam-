@@ -14,14 +14,12 @@ export class LinkedInAdapter implements SourceAdapter {
   type = 'linkedin';
 
   private searchQueries = [
-    { keywords: 'software developer fresher', location: 'India' },
-    { keywords: 'software engineer intern', location: 'India' },
-    { keywords: 'full stack developer entry level', location: 'India' },
-    { keywords: 'web developer internship', location: 'India' },
-    { keywords: 'data engineer fresher', location: 'India' },
-    { keywords: 'graduate engineer trainee IT', location: 'India' },
-    { keywords: 'DevOps engineer junior', location: 'India' },
-    { keywords: 'backend developer entry level', location: 'India' },
+    { keywords: 'QA engineer software tester fresher', location: 'India' },
+    { keywords: 'technical project coordinator IT fresher', location: 'India' },
+    { keywords: 'software developer engineer fresher', location: 'India' },
+    { keywords: 'associate project manager IT', location: 'India' },
+    { keywords: 'quality assurance analyst intern', location: 'India' },
+    { keywords: 'business analyst IT fresher', location: 'India' },
   ];
 
   isConfigured(): boolean {

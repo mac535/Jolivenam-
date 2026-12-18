@@ -227,10 +227,17 @@ class DiscoveryManager {
     logger.info(`Auto-match complete: ${aiCount} AI-evaluated, ${preFiltered} pre-filtered locally.`);
   }
 
+  private isIrrelevantRole(title: string): boolean {
+    return /\b(sales|copywriter|content writer|office assistant|virtual assistant|executive assistant|telecaller|cold call|account executive|business development representative|bdr|sdr|customer support|customer service|hr recruiter|talent acquisition|social media manager|seo specialist)\b/i.test(title);
+  }
+
   /**
    * Store a discovered job, handling deduplication.
    */
   public storeJob(discovered: DiscoveredJob): { inserted: boolean; isDuplicate: boolean; jobId?: string } {
+    if (discovered.sourceType !== 'custom_url' && this.isIrrelevantRole(discovered.title)) {
+      return { inserted: false, isDuplicate: false };
+    }
     const now = new Date().toISOString();
     const dedupResult = checkDuplicate(discovered);
 
