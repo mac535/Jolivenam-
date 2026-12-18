@@ -3,7 +3,8 @@ import { db } from '../db/index.js';
 import { matchResults, resumes, jobs, apiUsage, settings } from '../db/schema.js';
 import { eq, desc, sql, gte } from 'drizzle-orm';
 import { asyncHandler } from '../middleware/error.js';
-import { evaluateJobMatch, evaluateLocally, type MatchResult } from '../services/matching/claude.js';
+import { evaluateJobMatch, evaluateLocally, evaluateWithOpenRouter, evaluateWithClaude, type MatchResult } from '../services/matching/claude.js';
+import { config } from '../utils/config.js';
 import { v4 as uuidv4 } from 'uuid';
 import { logger } from '../utils/logger.js';
 
@@ -204,6 +205,8 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
   let skipped = 0;
   let failed = 0;
 
+  let claudeVerified = 0;
+
   for (const job of candidateJobs) {
     if (!job || !job.description) {
       skipped++;
@@ -211,7 +214,22 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
     }
 
     try {
-      const match = await evaluateJobMatch(job, resume, rubric);
+      let match: MatchResult;
+      if (config.openrouterApiKey && config.anthropicApiKey) {
+        // Tier 2: Fast screen with OpenRouter (e.g., Gemini Flash)
+        const screened = await evaluateWithOpenRouter(job, resume, rubric);
+        if (screened && screened.overallScore >= 65 && screened.dealBreakers.length === 0) {
+          // Tier 3: Final callback-level verification with Claude Sonnet
+          const verified = await evaluateWithClaude(job, resume, rubric);
+          match = verified || screened;
+          if (verified) claudeVerified++;
+        } else {
+          match = screened || (await evaluateWithClaude(job, resume, rubric)) || evaluateLocally(job, resume, rubric);
+        }
+      } else {
+        match = await evaluateJobMatch(job, resume, rubric);
+      }
+
       saveMatchResult(job, resume, match);
       evaluated++;
       results.push({ jobId: job.id, overallScore: match.overallScore, verdict: match.verdict });
@@ -222,8 +240,9 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
   }
 
   res.json({
-    message: `Evaluated ${evaluated} promising jobs with AI (${preFiltered} obvious mismatches pre-filtered locally).`,
+    message: `Evaluated ${evaluated} promising jobs (${claudeVerified} Claude-verified, ${preFiltered} obvious mismatches pre-filtered locally).`,
     evaluated,
+    claudeVerified,
     preFiltered,
     skipped,
     failed,

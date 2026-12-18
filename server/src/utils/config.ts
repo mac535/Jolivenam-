@@ -12,10 +12,10 @@ export const config = {
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   claudeModel: process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514',
 
-  // OpenRouter (recommended for high-accuracy multi-model matching)
+  // OpenRouter (fast screening / multi-model access)
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
-  openrouterModel: process.env.OPENROUTER_MODEL || 'deepseek/deepseek-chat',
-  openrouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL || 'openai/gpt-4o-mini',
+  openrouterModel: process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash',
+  openrouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL || 'anthropic/claude-3.5-haiku',
 
   // CORS
   corsOrigin: process.env.CORS_ORIGIN || '',

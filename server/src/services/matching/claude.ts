@@ -287,62 +287,71 @@ async function callOpenRouterModel(
   return normalizeLlmMatchResult(content, `openrouter:${model}`, tokensIn, tokensOut, estimatedCost);
 }
 
-export async function evaluateJobMatch(job: any, resume: any, rubric: any): Promise<MatchResult> {
-  // 1. Prefer OpenRouter (multi-model accuracy + flexible rate limits)
-  if (config.openrouterApiKey) {
-    const primary = config.openrouterModel;
-    const fallback = config.openrouterFallbackModel;
-    try {
-      logger.info(`Evaluating job "${job.title}" at "${job.company}" via OpenRouter (${primary})`);
-      return await callOpenRouterModel(job, resume, rubric, primary);
-    } catch (primaryErr: any) {
-      logger.warn(`OpenRouter primary (${primary}) failed: ${primaryErr.message}`);
-      if (fallback && fallback !== primary) {
-        try {
-          logger.info(`Retrying "${job.title}" via OpenRouter fallback (${fallback})`);
-          return await callOpenRouterModel(job, resume, rubric, fallback);
-        } catch (fallbackErr: any) {
-          logger.warn(`OpenRouter fallback (${fallback}) failed: ${fallbackErr.message}`);
-        }
+export async function evaluateWithOpenRouter(job: any, resume: any, rubric: any): Promise<MatchResult | null> {
+  if (!config.openrouterApiKey) return null;
+  const primary = config.openrouterModel;
+  const fallback = config.openrouterFallbackModel;
+  try {
+    logger.info(`Screening job "${job.title}" at "${job.company}" via OpenRouter (${primary})`);
+    return await callOpenRouterModel(job, resume, rubric, primary);
+  } catch (primaryErr: any) {
+    logger.warn(`OpenRouter primary (${primary}) failed: ${primaryErr.message}`);
+    if (fallback && fallback !== primary) {
+      try {
+        logger.info(`Retrying "${job.title}" via OpenRouter fallback (${fallback})`);
+        return await callOpenRouterModel(job, resume, rubric, fallback);
+      } catch (fallbackErr: any) {
+        logger.warn(`OpenRouter fallback (${fallback}) failed: ${fallbackErr.message}`);
       }
     }
   }
+  return null;
+}
 
-  // 2. Fall back to direct Anthropic Claude if configured
-  if (config.anthropicApiKey) {
-    try {
-      const client = new Anthropic({ apiKey: config.anthropicApiKey });
-      const model = config.claudeModel;
+export async function evaluateWithClaude(job: any, resume: any, rubric: any): Promise<MatchResult | null> {
+  if (!config.anthropicApiKey) return null;
+  try {
+    const client = new Anthropic({ apiKey: config.anthropicApiKey });
+    const model = config.claudeModel;
 
-      logger.info(`Evaluating job "${job.title}" at "${job.company}" with Claude (${model})`);
+    logger.info(`Evaluating job "${job.title}" at "${job.company}" with Claude (${model})`);
 
-      const response = await client.messages.create({
-        model,
-        max_tokens: 2000,
-        system: SYSTEM_PROMPT,
-        messages: [
-          { role: 'user', content: buildUserPrompt(job, resume, rubric) },
-        ],
-      });
+    const response = await client.messages.create({
+      model,
+      max_tokens: 2000,
+      system: SYSTEM_PROMPT,
+      messages: [
+        { role: 'user', content: buildUserPrompt(job, resume, rubric) },
+      ],
+    });
 
-      const textContent = response.content.find(c => c.type === 'text');
-      if (!textContent || textContent.type !== 'text') {
-        throw new Error('No text response from Claude');
-      }
-
-      const tokensIn = response.usage?.input_tokens ?? 0;
-      const tokensOut = response.usage?.output_tokens ?? 0;
-      const estimatedCost = (tokensIn * 0.000003) + (tokensOut * 0.000015);
-
-      return normalizeLlmMatchResult(textContent.text, model, tokensIn, tokensOut, estimatedCost);
-    } catch (err: any) {
-      logger.warn(`Claude API evaluation failed (${err.message}). Falling back to local heuristic evaluator.`);
+    const textContent = response.content.find(c => c.type === 'text');
+    if (!textContent || textContent.type !== 'text') {
+      throw new Error('No text response from Claude');
     }
-  } else if (!config.openrouterApiKey) {
+
+    const tokensIn = response.usage?.input_tokens ?? 0;
+    const tokensOut = response.usage?.output_tokens ?? 0;
+    const estimatedCost = (tokensIn * 0.000003) + (tokensOut * 0.000015);
+
+    return normalizeLlmMatchResult(textContent.text, model, tokensIn, tokensOut, estimatedCost);
+  } catch (err: any) {
+    logger.warn(`Claude API evaluation failed (${err.message}).`);
+    return null;
+  }
+}
+
+export async function evaluateJobMatch(job: any, resume: any, rubric: any): Promise<MatchResult> {
+  // Single-job evaluation: prefer Claude Sonnet for maximum accuracy, then OpenRouter, then local heuristic
+  const claudeResult = await evaluateWithClaude(job, resume, rubric);
+  if (claudeResult) return claudeResult;
+
+  const openrouterResult = await evaluateWithOpenRouter(job, resume, rubric);
+  if (openrouterResult) return openrouterResult;
+
+  if (!config.anthropicApiKey && !config.openrouterApiKey) {
     logger.info(`No AI API key configured. Using local heuristic evaluator for "${job.title}".`);
   }
-
-  // 3. Offline/local heuristic fallback
   return evaluateLocally(job, resume, rubric);
 }
 

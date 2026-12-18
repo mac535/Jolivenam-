@@ -12,9 +12,9 @@ services:
       - key: OPENROUTER_API_KEY
         sync: false
       - key: OPENROUTER_MODEL
-        value: deepseek/deepseek-chat
+        value: google/gemini-2.5-flash
       - key: OPENROUTER_FALLBACK_MODEL
-        value: openai/gpt-4o-mini
+        value: anthropic/claude-3.5-haiku
       - key: SCAN_INTERVAL_MINUTES
         value: "60"
       - key: MAX_AI_EVALUATIONS_PER_SCAN
