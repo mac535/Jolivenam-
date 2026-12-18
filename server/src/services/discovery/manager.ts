@@ -1,14 +1,16 @@
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../../db/index.js';
-import { jobs, jobSources, sources, scans } from '../../db/schema.js';
-import { eq } from 'drizzle-orm';
+import { jobs, jobSources, sources, scans, resumes } from '../../db/schema.js';
+import { eq, sql, desc } from 'drizzle-orm';
 import { logger } from '../../utils/logger.js';
+import { config } from '../../utils/config.js';
 import { SourceAdapter, DiscoveredJob } from './adapter.js';
 import { GoogleSearchAdapter } from './google-search.js';
 import { JobdexoAdapter } from './jobdexo.js';
 import { LinkedInAdapter } from './linkedin.js';
 import { GovernmentJobsAdapter } from './government.js';
 import { checkDuplicate, normalizeCompanyName, hashDescription } from '../dedup/deduplicator.js';
+import { evaluateJobMatch, evaluateLocally, getActiveRubric, saveMatchResult } from '../matching/claude.js';
 
 /**
  * Discovery Manager — orchestrates all source adapters,
@@ -166,6 +168,10 @@ class DiscoveryManager {
       }).run();
 
       logger.info(`Scan complete. Found: ${totalFound}, New: ${totalNew}, Duplicates: ${totalDuplicates}, Errors: ${allErrors.length}`);
+
+      if (totalNew > 0) {
+        await this.autoMatchNewJobs();
+      }
     } catch (err: any) {
       logger.error('Scan failed', err);
       db.insert(scans).values({
@@ -180,10 +186,49 @@ class DiscoveryManager {
     }
   }
 
+  private async autoMatchNewJobs(): Promise<void> {
+    const resume = db.select().from(resumes).where(eq(resumes.isActive, true)).limit(1).get();
+    if (!resume) {
+      logger.info('Auto-match skipped: no active resume uploaded.');
+      return;
+    }
+
+    const unscored = db.select()
+      .from(jobs)
+      .where(sql`NOT EXISTS (SELECT 1 FROM match_results WHERE match_results.job_id = ${jobs.id} AND match_results.resume_version = ${resume.version}) AND ${jobs.description} IS NOT NULL`)
+      .orderBy(desc(jobs.discoveredAt))
+      .limit(config.maxAiEvaluationsPerScan)
+      .all();
+
+    if (unscored.length === 0) return;
+
+    const rubric = getActiveRubric();
+    let aiCount = 0;
+    let preFiltered = 0;
+
+    for (const job of unscored) {
+      try {
+        const local = evaluateLocally(job, resume, rubric);
+        if (local.dealBreakers.length > 0 || local.overallScore < 35) {
+          saveMatchResult(job, resume, local);
+          preFiltered++;
+        } else {
+          const match = await evaluateJobMatch(job, resume, rubric);
+          saveMatchResult(job, resume, match);
+          aiCount++;
+        }
+      } catch (err: any) {
+        logger.warn(`Auto-match failed for "${job.title}": ${err.message}`);
+      }
+    }
+
+    logger.info(`Auto-match complete: ${aiCount} AI-evaluated, ${preFiltered} pre-filtered locally.`);
+  }
+
   /**
    * Store a discovered job, handling deduplication.
    */
-  private storeJob(discovered: DiscoveredJob): { inserted: boolean; isDuplicate: boolean } {
+  public storeJob(discovered: DiscoveredJob): { inserted: boolean; isDuplicate: boolean; jobId?: string } {
     const now = new Date().toISOString();
     const dedupResult = checkDuplicate(discovered);
 
@@ -250,7 +295,7 @@ class DiscoveryManager {
         discoveredAt: now,
       }).run();
 
-      return { inserted: true, isDuplicate: false };
+      return { inserted: true, isDuplicate: false, jobId };
     }
 
     if (dedupResult.action === 'merge' && dedupResult.existingJobId) {
@@ -293,7 +338,7 @@ class DiscoveryManager {
         }).where(eq(jobs.id, dedupResult.existingJobId)).run();
       }
 
-      return { inserted: false, isDuplicate: true };
+      return { inserted: false, isDuplicate: true, jobId: dedupResult.existingJobId };
     }
 
     return { inserted: false, isDuplicate: true };

@@ -3,62 +3,14 @@ import { db } from '../db/index.js';
 import { matchResults, resumes, jobs, apiUsage, settings } from '../db/schema.js';
 import { eq, desc, sql, gte } from 'drizzle-orm';
 import { asyncHandler } from '../middleware/error.js';
-import { evaluateJobMatch, evaluateLocally, evaluateWithOpenRouter, evaluateWithClaude, type MatchResult } from '../services/matching/claude.js';
+import { evaluateJobMatch, evaluateLocally, evaluateWithOpenRouter, evaluateWithClaude, getActiveRubric, saveMatchResult, type MatchResult } from '../services/matching/claude.js';
+import { scrapeJobsFromUrl } from '../services/discovery/url-scraper.js';
+import { discoveryManager } from '../services/discovery/manager.js';
 import { config } from '../utils/config.js';
 import { v4 as uuidv4 } from 'uuid';
 import { logger } from '../utils/logger.js';
 
 const router = Router();
-
-function saveMatchResult(job: any, resume: any, result: MatchResult): string {
-  const matchId = uuidv4();
-  const now = new Date().toISOString();
-
-  db.delete(matchResults)
-    .where(sql`${matchResults.jobId} = ${job.id} AND ${matchResults.resumeVersion} = ${resume.version}`)
-    .run();
-
-  db.insert(matchResults).values({
-    id: matchId,
-    jobId: job.id,
-    resumeId: resume.id,
-    resumeVersion: resume.version,
-    descriptionHash: job.descriptionHash || '',
-    overallScore: result.overallScore,
-    requiredSkillScore: result.requiredSkillScore,
-    preferredSkillScore: result.preferredSkillScore,
-    experienceScore: result.experienceScore,
-    educationScore: result.educationScore,
-    projectRelevanceScore: result.projectRelevanceScore,
-    missingMandatory: JSON.stringify(result.missingMandatory),
-    niceToHaveGaps: JSON.stringify(result.niceToHaveGaps),
-    dealBreakers: JSON.stringify(result.dealBreakers),
-    evidence: JSON.stringify(result.evidence),
-    verdict: result.verdict,
-    explanation: result.explanation,
-    suggestedPrep: JSON.stringify(result.suggestedPrep),
-    fullAnalysis: JSON.stringify(result),
-    modelUsed: result.modelUsed,
-    tokensUsed: result.tokensUsed,
-    evaluatedAt: now,
-  }).run();
-
-  if (!result.modelUsed.startsWith('heuristic-local')) {
-    const provider = result.modelUsed.startsWith('openrouter:') ? 'openrouter' : 'anthropic';
-    db.insert(apiUsage).values({
-      id: uuidv4(),
-      provider,
-      model: result.modelUsed,
-      tokensIn: result.tokensIn || 0,
-      tokensOut: result.tokensOut || 0,
-      estimatedCost: result.estimatedCost || 0,
-      operation: 'match',
-      createdAt: now,
-    }).run();
-  }
-
-  return matchId;
-}
 
 // POST /api/matching/evaluate/:jobId — Evaluate a single job
 router.post('/evaluate/:jobId', asyncHandler(async (req: Request, res: Response) => {
@@ -112,14 +64,7 @@ router.post('/evaluate/:jobId', asyncHandler(async (req: Request, res: Response)
   }
 
   // Get scoring rubric
-  const rubricSetting = db.select().from(settings).where(eq(settings.key, 'scoring_rubric')).get();
-  const rubric = rubricSetting ? JSON.parse(rubricSetting.value) : {
-    required_technical_skills: 30,
-    project_experience: 20,
-    education_eligibility: 20,
-    role_experience: 20,
-    preferred_skills: 10,
-  };
+  const rubric = getActiveRubric();
 
   try {
     const result = await evaluateJobMatch(job, resume, rubric);
@@ -247,6 +192,75 @@ router.post(['/batch', '/evaluate-batch'], asyncHandler(async (req: Request, res
     skipped,
     failed,
     results,
+  });
+}));
+
+// POST /api/matching/scrape-url — Scrape any career/job URL and match against active resume
+router.post('/scrape-url', asyncHandler(async (req: Request, res: Response) => {
+  const { url } = req.body;
+  if (!url || typeof url !== 'string') {
+    res.status(400).json({ error: 'Please provide a valid URL.' });
+    return;
+  }
+
+  const resume = db.select().from(resumes).where(eq(resumes.isActive, true)).limit(1).get();
+  if (!resume) {
+    res.status(400).json({ error: 'No active resume. Please upload a resume first.' });
+    return;
+  }
+
+  const scraped = await scrapeJobsFromUrl(url);
+  const rubric = getActiveRubric();
+  const matched: any[] = [];
+
+  for (const item of scraped) {
+    const { jobId } = discoveryManager.storeJob(item);
+    if (!jobId) continue;
+    const savedJob = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    if (!savedJob) continue;
+
+    const match = await evaluateJobMatch(savedJob, resume, rubric);
+    const matchId = saveMatchResult(savedJob, resume, match);
+    matched.push({
+      job: savedJob,
+      matchResult: { id: matchId, ...match },
+    });
+  }
+
+  res.json({
+    message: `Scraped & matched ${matched.length} job(s) from URL.`,
+    evaluatedCount: matched.length,
+    results: matched,
+  });
+}));
+
+// POST /api/matching/check-text — Paste raw JD text to check eligibility & resume skill edits
+router.post('/check-text', asyncHandler(async (req: Request, res: Response) => {
+  const { jobText, title, company } = req.body;
+  if (!jobText || typeof jobText !== 'string' || jobText.trim().length < 30) {
+    res.status(400).json({ error: 'Please paste a job description (at least 30 characters).' });
+    return;
+  }
+
+  const resume = db.select().from(resumes).where(eq(resumes.isActive, true)).limit(1).get();
+  if (!resume) {
+    res.status(400).json({ error: 'No active resume. Please upload a resume first.' });
+    return;
+  }
+
+  const rubric = getActiveRubric();
+  const adHocJob = {
+    title: title?.trim() || 'Pasted Job Role',
+    company: company?.trim() || 'Target Company',
+    description: jobText.trim().slice(0, 12000),
+  };
+
+  const result = await evaluateJobMatch(adHocJob, resume, rubric);
+  const canApply = result.overallScore >= 60 && result.dealBreakers.length === 0;
+
+  res.json({
+    canApply,
+    matchResult: result,
   });
 }));
 

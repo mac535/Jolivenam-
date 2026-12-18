@@ -1,6 +1,10 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { v4 as uuidv4 } from 'uuid';
+import { sql, eq } from 'drizzle-orm';
 import { config } from '../../utils/config.js';
 import { logger } from '../../utils/logger.js';
+import { db } from '../../db/index.js';
+import { matchResults, apiUsage, settings } from '../../db/schema.js';
 
 export interface MatchResult {
   overallScore: number;
@@ -16,6 +20,7 @@ export interface MatchResult {
   verdict: 'strong_match' | 'good_match' | 'partial_match' | 'weak_match' | 'ineligible';
   explanation: string;
   suggestedPrep: string[];
+  resumeEdits?: string[];
   modelUsed: string;
   tokensUsed: number;
   tokensIn?: number;
@@ -86,7 +91,8 @@ Respond with a JSON object with exactly these fields:
   "evidence": ["<specific resume evidence supporting this assessment>"],
   "verdict": "<one of: strong_match, good_match, partial_match, weak_match, ineligible>",
   "explanation": "<2-3 sentence brutally honest explanation of why I should or shouldn't apply>",
-  "suggestedPrep": ["<topics to study/prepare before applying>"]
+  "suggestedPrep": ["<topics to study/prepare before applying>"],
+  "resumeEdits": ["<specific, honest edits to skills, summary, or project bullets on my resume to better align with this JD without fabricating experience>"]
 }`;
 }
 
@@ -186,6 +192,14 @@ export function evaluateLocally(job: any, resume: any, rubric: any): MatchResult
     explanation = `Moderate alignment. While your foundational stack aligns, key requirements like ${missingSkills.slice(0, 3).join(', ') || 'specialized experience'} are absent from your resume.`;
   }
 
+  const resumeEdits: string[] = [];
+  if (missingSkills.length > 0) {
+    resumeEdits.push(`Add or highlight any real experience with ${missingSkills.slice(0, 3).join(', ')} in your Skills & Projects sections if you have used them.`);
+  }
+  if (matchedSkills.length > 0) {
+    resumeEdits.push(`Mirror exact JD keywords (${matchedSkills.slice(0, 4).join(', ')}) near the top of your resume summary.`);
+  }
+
   return {
     overallScore: clamp(overallScore, 0, 100),
     requiredSkillScore: clamp(reqSkillScore, 0, 100),
@@ -200,6 +214,7 @@ export function evaluateLocally(job: any, resume: any, rubric: any): MatchResult
     verdict,
     explanation,
     suggestedPrep,
+    resumeEdits,
     modelUsed: 'heuristic-local (Configure OPENROUTER_API_KEY or ANTHROPIC_API_KEY for AI matching)',
     tokensUsed: 0,
     tokensIn: 0,
@@ -235,6 +250,7 @@ function normalizeLlmMatchResult(
     verdict: validateVerdict(parsed.verdict),
     explanation: parsed.explanation || 'No explanation provided',
     suggestedPrep: Array.isArray(parsed.suggestedPrep) ? parsed.suggestedPrep : [],
+    resumeEdits: Array.isArray(parsed.resumeEdits) ? parsed.resumeEdits : [],
     modelUsed: model,
     tokensUsed: tokensIn + tokensOut,
     tokensIn,
@@ -362,4 +378,65 @@ function clamp(val: number, min: number, max: number): number {
 function validateVerdict(verdict: string): MatchResult['verdict'] {
   const valid: MatchResult['verdict'][] = ['strong_match', 'good_match', 'partial_match', 'weak_match', 'ineligible'];
   return valid.includes(verdict as any) ? (verdict as MatchResult['verdict']) : 'partial_match';
+}
+
+export function getActiveRubric(): Record<string, number> {
+  const rubricSetting = db.select().from(settings).where(eq(settings.key, 'scoring_rubric')).get();
+  return rubricSetting ? JSON.parse(rubricSetting.value) : {
+    required_technical_skills: 30,
+    project_experience: 20,
+    education_eligibility: 20,
+    role_experience: 20,
+    preferred_skills: 10,
+  };
+}
+
+export function saveMatchResult(job: any, resume: any, result: MatchResult): string {
+  const matchId = uuidv4();
+  const now = new Date().toISOString();
+
+  db.delete(matchResults)
+    .where(sql`${matchResults.jobId} = ${job.id} AND ${matchResults.resumeVersion} = ${resume.version}`)
+    .run();
+
+  db.insert(matchResults).values({
+    id: matchId,
+    jobId: job.id,
+    resumeId: resume.id,
+    resumeVersion: resume.version,
+    descriptionHash: job.descriptionHash || '',
+    overallScore: result.overallScore,
+    requiredSkillScore: result.requiredSkillScore,
+    preferredSkillScore: result.preferredSkillScore,
+    experienceScore: result.experienceScore,
+    educationScore: result.educationScore,
+    projectRelevanceScore: result.projectRelevanceScore,
+    missingMandatory: JSON.stringify(result.missingMandatory),
+    niceToHaveGaps: JSON.stringify(result.niceToHaveGaps),
+    dealBreakers: JSON.stringify(result.dealBreakers),
+    evidence: JSON.stringify(result.evidence),
+    verdict: result.verdict,
+    explanation: result.explanation,
+    suggestedPrep: JSON.stringify(result.suggestedPrep),
+    fullAnalysis: JSON.stringify(result),
+    modelUsed: result.modelUsed,
+    tokensUsed: result.tokensUsed,
+    evaluatedAt: now,
+  }).run();
+
+  if (!result.modelUsed.startsWith('heuristic-local')) {
+    const provider = result.modelUsed.startsWith('openrouter:') ? 'openrouter' : 'anthropic';
+    db.insert(apiUsage).values({
+      id: uuidv4(),
+      provider,
+      model: result.modelUsed,
+      tokensIn: result.tokensIn || 0,
+      tokensOut: result.tokensOut || 0,
+      estimatedCost: result.estimatedCost || 0,
+      operation: 'match',
+      createdAt: now,
+    }).run();
+  }
+
+  return matchId;
 }

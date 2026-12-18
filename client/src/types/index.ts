@@ -141,6 +141,7 @@ export interface MatchResult {
   verdict: 'strong_match' | 'good_match' | 'partial_match' | 'weak_match' | 'ineligible' | null;
   explanation: string | null;
   suggestedPrep: string | null; // JSON string array
+  resumeEdits?: string[] | string | null;
   fullAnalysis: string | null;
   modelUsed: string | null;
   tokensUsed: number | null;

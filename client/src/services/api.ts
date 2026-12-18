@@ -254,6 +254,37 @@ export const api = {
     return handleResponse(res);
   },
 
+  async scrapeUrlAndMatch(url: string): Promise<{
+    message: string;
+    evaluatedCount: number;
+    results: Array<{ job: Job; matchResult: MatchResult }>;
+  }> {
+    const res = await fetch(`${BASE_URL}/matching/scrape-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    return handleResponse(res);
+  },
+
+  async checkJobText(jobText: string, title?: string, company?: string): Promise<{
+    canApply: boolean;
+    matchResult: MatchResult & {
+      missingMandatory: string[];
+      dealBreakers: string[];
+      evidence: string[];
+      suggestedPrep: string[];
+      resumeEdits?: string[];
+    };
+  }> {
+    const res = await fetch(`${BASE_URL}/matching/check-text`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobText, title, company }),
+    });
+    return handleResponse(res);
+  },
+
   async getApiUsage(): Promise<{
     todayUsage: { count: number; cost: number; tokens: number };
     allTimeUsage: { count: number; cost: number; tokens: number };

@@ -6,6 +6,7 @@ import { JobFiltersBar } from '../components/jobs/JobFiltersBar.tsx';
 import { JobCard } from '../components/jobs/JobCard.tsx';
 import { JobDetailModal } from '../components/jobs/JobDetailModal.tsx';
 import { ScanModal } from '../components/scans/ScanModal.tsx';
+import { QuickCheckPanel } from '../components/jobs/QuickCheckPanel.tsx';
 
 interface DashboardPageProps {
   sources: Source[];
@@ -249,6 +250,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Quick Check: Career Link Scraper & Paste JD */}
+      <QuickCheckPanel onJobsAdded={() => { fetchJobs(); fetchStats(); }} />
 
       {/* Unified 4-Primary Filters Bar */}
       <JobFiltersBar

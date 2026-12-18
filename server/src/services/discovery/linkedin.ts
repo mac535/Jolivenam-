@@ -43,7 +43,7 @@ export class LinkedInAdapter implements SourceAdapter {
     const jobs: DiscoveredJob[] = [];
     const errors: string[] = [];
     const queries = searchConfig?.queries || this.searchQueries;
-    const maxQueries = searchConfig?.maxQueries || 3;
+    const maxQueries = searchConfig?.maxQueries || 6;
 
     for (let i = 0; i < Math.min(queries.length, maxQueries); i++) {
       try {
@@ -80,10 +80,25 @@ export class LinkedInAdapter implements SourceAdapter {
 
         const html = await response.text();
         const parsed = this.parseJobCards(html);
+
+        // Fetch full descriptions for newly found cards (up to 12 per query to avoid rate limits)
+        for (let j = 0; j < Math.min(parsed.length, 12); j++) {
+          const item = parsed[j];
+          if (item.applicationUrl && !item.description) {
+            const desc = await fetchLinkedInJobDescription(item.applicationUrl);
+            if (desc) {
+              item.description = desc;
+            } else {
+              item.description = `${item.title} at ${item.company}${item.location ? ` (${item.location})` : ''}.`;
+            }
+            await new Promise(resolve => setTimeout(resolve, 350));
+          }
+        }
+
         jobs.push(...parsed);
 
         // Respect rate limits with longer delay
-        await new Promise(resolve => setTimeout(resolve, 3000));
+        await new Promise(resolve => setTimeout(resolve, 2000));
       } catch (err: any) {
         errors.push(`LinkedIn error: ${err.message}`);
       }
@@ -172,5 +187,38 @@ export class LinkedInAdapter implements SourceAdapter {
   private isFresherRelevant(title: string): boolean {
     const t = title.toLowerCase();
     return ['fresher', 'junior', 'entry', 'intern', 'graduate', 'trainee', 'associate'].some(k => t.includes(k));
+  }
+}
+
+export async function fetchLinkedInJobDescription(jobUrl: string): Promise<string | undefined> {
+  const idMatch = jobUrl.match(/\/jobs\/view\/(?:[^/]*-)?(\d+)/) || jobUrl.match(/currentJobId=(\d+)/);
+  if (!idMatch) return undefined;
+
+  try {
+    const res = await fetch(`https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${idMatch[1]}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Accept: 'text/html',
+      },
+    });
+    if (!res.ok) return undefined;
+    const html = await res.text();
+    const descMatch = html.match(/class="[^"]*show-more-less-html__markup[^"]*"[^>]*>([\s\S]*?)<\/div>/i)
+      || html.match(/class="[^"]*description__text[^"]*"[^>]*>([\s\S]*?)<\/section>/i);
+    if (!descMatch) return undefined;
+    return descMatch[1]
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|li|h\d|div)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 8000);
+  } catch {
+    return undefined;
   }
 }
