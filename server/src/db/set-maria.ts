@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import Database from './sqlite-compat.js';
 import { extractProfileFromText } from '../services/resume/profile-extractor.js';
 
 const sqlite = new Database('./data/jobhunter.db');

@@ -7,6 +7,8 @@ services:
     startCommand: npm --prefix server run start
     healthCheckPath: /api/health
     envVars:
+      - key: NODE_VERSION
+        value: "22.14.0"
       - key: NODE_ENV
         value: production
       - key: OPENROUTER_API_KEY
