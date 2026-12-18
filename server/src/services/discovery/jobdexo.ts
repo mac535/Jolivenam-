@@ -87,11 +87,12 @@ export class JobdexoAdapter implements SourceAdapter {
 
     if (jobs.length === 0) {
       const feedUrls = [
+        'https://remotive.com/api/remote-jobs?category=data&limit=15',
         'https://remotive.com/api/remote-jobs?category=qa&limit=15',
         'https://remotive.com/api/remote-jobs?category=software-dev&limit=20',
         'https://remotive.com/api/remote-jobs?category=project-management&limit=15',
       ];
-      const allowedRoleRegex = /\b(qa|quality|test|sdet|automation|project coordinator|program coordinator|scrum|agile|product|developer|engineer|software|frontend|backend|full[\s-]?stack|devops|analyst|it|tech)\b/i;
+      const allowedRoleRegex = /\b(data|analyst|bi|sql|python|qa|quality|test|sdet|automation|project coordinator|program coordinator|scrum|agile|product|developer|engineer|software|frontend|backend|full[\s-]?stack|devops|cloud|it|tech|intern|trainee|graduate)\b/i;
 
       for (const feedUrl of feedUrls) {
         try {

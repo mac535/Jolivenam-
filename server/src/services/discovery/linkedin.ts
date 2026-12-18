@@ -14,11 +14,11 @@ export class LinkedInAdapter implements SourceAdapter {
   type = 'linkedin';
 
   private searchQueries = [
+    { keywords: 'data analyst fresher intern 2027', location: 'India' },
+    { keywords: 'software engineer intern fresher 2027', location: 'India' },
     { keywords: 'QA engineer software tester fresher', location: 'India' },
     { keywords: 'technical project coordinator IT fresher', location: 'India' },
-    { keywords: 'software developer engineer fresher', location: 'India' },
-    { keywords: 'associate project manager IT', location: 'India' },
-    { keywords: 'quality assurance analyst intern', location: 'India' },
+    { keywords: 'graduate engineer trainee IT 2027', location: 'India' },
     { keywords: 'business analyst IT fresher', location: 'India' },
   ];
 
@@ -41,7 +41,7 @@ export class LinkedInAdapter implements SourceAdapter {
     const jobs: DiscoveredJob[] = [];
     const errors: string[] = [];
     const queries = searchConfig?.queries || this.searchQueries;
-    const maxQueries = searchConfig?.maxQueries || 3;
+    const maxQueries = searchConfig?.maxQueries || 4;
 
     for (let i = 0; i < Math.min(queries.length, maxQueries); i++) {
       try {
@@ -84,7 +84,7 @@ export class LinkedInAdapter implements SourceAdapter {
         for (let j = 0; j < parsed.length; j++) {
           const item = parsed[j];
           if (item.applicationUrl && !item.description) {
-            if (!stopDescFetch && j < 5) {
+            if (!stopDescFetch && j < 4) {
               const desc = await fetchLinkedInJobDescription(item.applicationUrl);
               if (desc === '__RATE_LIMITED__') {
                 stopDescFetch = true;

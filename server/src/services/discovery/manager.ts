@@ -228,7 +228,7 @@ class DiscoveryManager {
   }
 
   private isIrrelevantRole(title: string): boolean {
-    return /\b(sales|copywriter|content writer|office assistant|virtual assistant|executive assistant|telecaller|cold call|account executive|business development representative|bdr|sdr|customer support|customer service|hr recruiter|talent acquisition|social media manager|seo specialist)\b/i.test(title);
+    return /\b(sales|copywriter|content writer|office assistant|virtual assistant|executive assistant|telecaller|cold call|account executive|business development representative|bdr|sdr|customer support|customer service|hr recruiter|talent acquisition|social media manager|seo specialist|senior|sr\.?|staff|principal|director|vp|head of|chief)\b/i.test(title);
   }
 
   /**
