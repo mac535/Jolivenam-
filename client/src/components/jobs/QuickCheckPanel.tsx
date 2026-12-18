@@ -137,13 +137,29 @@ export const QuickCheckPanel: React.FC<QuickCheckPanelProps> = ({ onJobsAdded })
 
       {urlResults && urlResults.length > 0 && (
         <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+            Best Matches Found ({urlResults.length} job{urlResults.length > 1 ? 's' : ''}, sorted by fit):
+          </div>
           {urlResults.map((r, idx) => (
             <div key={idx} style={{ padding: '0.7rem 0.9rem', borderRadius: '8px', background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.2)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 700, fontSize: '0.88rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 700, fontSize: '0.88rem', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <span>{r.job.title} — {r.job.company}</span>
-                <span style={{ color: r.matchResult.overallScore >= 65 ? '#4ade80' : '#fbbf24' }}>
-                  {r.matchResult.overallScore}% ({r.matchResult.verdict})
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                  <span style={{ color: r.matchResult.overallScore >= 65 ? '#4ade80' : '#fbbf24' }}>
+                    {r.matchResult.overallScore}% ({r.matchResult.verdict})
+                  </span>
+                  {r.job.applicationUrl && (
+                    <a
+                      href={r.job.applicationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-primary btn-sm"
+                      style={{ fontSize: '0.72rem', padding: '0.2rem 0.55rem' }}
+                    >
+                      Apply ↗
+                    </a>
+                  )}
+                </div>
               </div>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
                 {r.matchResult.explanation}

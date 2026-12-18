@@ -227,6 +227,8 @@ router.post('/scrape-url', asyncHandler(async (req: Request, res: Response) => {
     });
   }
 
+  matched.sort((a, b) => (b.matchResult?.overallScore ?? 0) - (a.matchResult?.overallScore ?? 0));
+
   res.json({
     message: `Scraped & matched ${matched.length} job(s) from URL.`,
     evaluatedCount: matched.length,

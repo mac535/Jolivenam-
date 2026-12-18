@@ -2,10 +2,18 @@ import { DiscoveredJob } from './adapter.js';
 import { fetchLinkedInJobDescription } from './linkedin.js';
 import { logger } from '../../utils/logger.js';
 
+const FETCH_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
 function stripHtml(html: string): string {
   return html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|li|h\d|div|tr)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
@@ -86,8 +94,89 @@ function mapJsonLdToJob(jp: any, pageUrl: string): DiscoveredJob | null {
   };
 }
 
+function extractSinglePageJob(html: string, pageUrl: string, fallbackTitle?: string): DiscoveredJob | null {
+  // 1. Try JSON-LD JobPosting
+  const jsonLdMatches = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  const jsonLdPostings: any[] = [];
+  for (const m of jsonLdMatches) {
+    try {
+      collectJobPostingsFromJsonLd(JSON.parse(m[1].trim()), jsonLdPostings);
+    } catch {
+      // Ignore malformed JSON-LD
+    }
+  }
+  if (jsonLdPostings.length > 0) {
+    const mapped = mapJsonLdToJob(jsonLdPostings[0], pageUrl);
+    if (mapped) return mapped;
+  }
+
+  // 2. Fallback to H1/title + main body text
+  const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const rawTitle = (h1Match ? stripHtml(h1Match[1]) : '') || fallbackTitle || (titleTagMatch ? stripHtml(titleTagMatch[1]) : '');
+  const title = rawTitle.split('|')[0].split(' - ')[0].trim();
+  if (!title || title.length < 3) return null;
+
+  const mainMatch = html.match(/<main[^>]*>([\s\S]*?)<\/main>/i) || html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const bodyText = stripHtml(mainMatch ? mainMatch[1] : html).slice(0, 12000);
+  if (bodyText.length < 100) return null;
+
+  const company = extractCompanyFromUrl(pageUrl);
+  return {
+    title,
+    company,
+    description: bodyText,
+    applicationUrl: pageUrl,
+    applicationUrlType: 'official',
+    fresherEligible: /intern|fresher|junior|graduate|entry|trainee|associate/i.test(`${title} ${bodyText}`),
+    sourceType: 'custom_url',
+    sourceUrl: pageUrl,
+    sourceName: `${company} Careers`,
+  };
+}
+
+function extractCandidateJobLinks(html: string, baseUrl: string): Array<{ url: string; text: string }> {
+  const base = new URL(baseUrl);
+  const linkRegex = /<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const seen = new Set<string>();
+  const candidates: Array<{ url: string; text: string }> = [];
+
+  const ignorePathRegex = /\/(login|signin|signup|register|privacy|terms|about|contact|faq|blog|pricing|cookie|auth|logout|settings|profile)\b/i;
+  const jobUrlRegex = /\/(job|jobs|career|careers|position|positions|opening|openings|vacancy|vacancies|role|roles|apply|requisition)\b/i;
+  const roleTextRegex = /\b(engineer|developer|analyst|qa|tester|sdet|coordinator|intern|trainee|associate|architect|manager|specialist|consultant|scientist)\b/i;
+
+  for (const match of html.matchAll(linkRegex)) {
+    const rawHref = match[1].trim();
+    if (!rawHref || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:') || rawHref.startsWith('javascript:')) continue;
+
+    let resolved: URL;
+    try {
+      resolved = new URL(rawHref, base);
+    } catch {
+      continue;
+    }
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
+    resolved.hash = '';
+    const cleanHref = resolved.toString();
+    if (cleanHref === baseUrl || cleanHref === `${baseUrl}/` || seen.has(cleanHref)) continue;
+    if (ignorePathRegex.test(resolved.pathname)) continue;
+
+    const anchorText = stripHtml(match[2]).replace(/\s+/g, ' ').trim();
+    const pathLooksLikeJob = jobUrlRegex.test(resolved.pathname) && resolved.pathname.split('/').filter(Boolean).length >= 2;
+    const textLooksLikeRole = anchorText.length >= 4 && anchorText.length <= 120 && roleTextRegex.test(anchorText);
+
+    if (pathLooksLikeJob || (resolved.hostname === base.hostname && textLooksLikeRole)) {
+      seen.add(cleanHref);
+      candidates.push({ url: cleanHref, text: anchorText });
+    }
+  }
+
+  return candidates;
+}
+
 /**
- * Scrapes one or more job postings from any career/job URL (Deloitte, LinkedIn, Greenhouse, Lever, etc.).
+ * Scrapes one or more job postings from any career/job URL (Deloitte, Jobdexo, LinkedIn, Greenhouse, Lever, etc.).
+ * If the URL is a career/listing index page with multiple job links, crawls up to 10 individual job pages.
  */
 export async function scrapeJobsFromUrl(rawUrl: string): Promise<DiscoveredJob[]> {
   let parsedUrl: URL;
@@ -104,7 +193,7 @@ export async function scrapeJobsFromUrl(rawUrl: string): Promise<DiscoveredJob[]
   const cleanUrl = parsedUrl.toString();
   logger.info(`Scraping jobs from custom URL: ${cleanUrl}`);
 
-  // Special handling for LinkedIn job view URLs
+  // Special handling for single LinkedIn job view URLs
   if (parsedUrl.hostname.includes('linkedin.com') && cleanUrl.includes('/jobs/view/')) {
     const desc = await fetchLinkedInJobDescription(cleanUrl);
     if (desc && desc !== '__RATE_LIMITED__') {
@@ -124,65 +213,59 @@ export async function scrapeJobsFromUrl(rawUrl: string): Promise<DiscoveredJob[]
     }
   }
 
-  const response = await fetch(cleanUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-    },
-    redirect: 'follow',
-  });
-
+  const response = await fetch(cleanUrl, { headers: FETCH_HEADERS, redirect: 'follow' });
   if (!response.ok) {
     throw new Error(`Failed to fetch URL (HTTP ${response.status}). The site may require login or block automated requests.`);
   }
 
   const html = await response.text();
 
-  // 1. Try JSON-LD JobPosting extraction (used by Deloitte, Workday, Greenhouse, Lever, etc.)
+  // 1. Check for multiple JSON-LD JobPostings embedded directly on the page
   const jsonLdMatches = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
   const jsonLdPostings: any[] = [];
   for (const m of jsonLdMatches) {
     try {
-      const parsed = JSON.parse(m[1].trim());
-      collectJobPostingsFromJsonLd(parsed, jsonLdPostings);
+      collectJobPostingsFromJsonLd(JSON.parse(m[1].trim()), jsonLdPostings);
     } catch {
-      // Ignore malformed JSON-LD blocks
+      // Ignore malformed JSON-LD
     }
   }
-
   if (jsonLdPostings.length > 0) {
     const mapped = jsonLdPostings
       .map(jp => mapJsonLdToJob(jp, cleanUrl))
       .filter((j): j is DiscoveredJob => j !== null);
-    if (mapped.length > 0) {
-      return mapped;
+    if (mapped.length > 0) return mapped;
+  }
+
+  // 2. Check if this is a career index / listing page with multiple job links
+  const jobLinks = extractCandidateJobLinks(html, cleanUrl);
+  if (jobLinks.length >= 2) {
+    logger.info(`Found ${jobLinks.length} candidate job links on ${cleanUrl}; crawling up to 10...`);
+    const crawledJobs: DiscoveredJob[] = [];
+    const batch = jobLinks.slice(0, 10);
+
+    for (const link of batch) {
+      try {
+        const subRes = await fetch(link.url, { headers: FETCH_HEADERS, redirect: 'follow' });
+        if (!subRes.ok) continue;
+        const subHtml = await subRes.text();
+        const job = extractSinglePageJob(subHtml, link.url, link.text);
+        if (job) crawledJobs.push(job);
+      } catch {
+        // Skip unreachable sub-links
+      }
+    }
+
+    if (crawledJobs.length > 0) {
+      return crawledJobs;
     }
   }
 
-  // 2. Fallback: extract title + cleaned page body text for single job/career page
-  const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const rawTitle = (h1Match ? stripHtml(h1Match[1]) : '') || (titleTagMatch ? stripHtml(titleTagMatch[1]) : '');
-  const title = rawTitle.split('|')[0].split(' - ')[0].trim() || `Role at ${extractCompanyFromUrl(cleanUrl)}`;
-
-  const mainMatch = html.match(/<main[^>]*>([\s\S]*?)<\/main>/i) || html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  const bodyText = stripHtml(mainMatch ? mainMatch[1] : html).slice(0, 12000);
-
-  if (bodyText.length < 100) {
-    throw new Error('Could not extract job details from this page (it may be rendered purely via JavaScript or require login). Try pasting the job description text directly in the "Paste Job" tab.');
+  // 3. Fallback: single job page extraction
+  const singleJob = extractSinglePageJob(html, cleanUrl);
+  if (!singleJob) {
+    throw new Error('Could not extract job postings from this page (it may load jobs dynamically via JavaScript or require login). Try pasting a direct job link or pasting the JD in "Paste Job & Edit Tips".');
   }
 
-  const company = extractCompanyFromUrl(cleanUrl);
-  return [{
-    title,
-    company,
-    description: bodyText,
-    applicationUrl: cleanUrl,
-    applicationUrlType: 'official',
-    fresherEligible: /intern|fresher|junior|graduate|entry|trainee|associate/i.test(`${title} ${bodyText}`),
-    sourceType: 'custom_url',
-    sourceUrl: cleanUrl,
-    sourceName: `${company} Careers`,
-  }];
+  return [singleJob];
 }
